@@ -16,4 +16,4 @@ class NotFoundError(EmailAliasError):
 
 
 class RateLimitError(EmailAliasError):
-    """429. Honour the `X-RateLimit-Reset` header before retrying."""
+    """429. Wait for the `Retry-After` header (seconds) when present, then retry."""

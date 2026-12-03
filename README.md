@@ -63,7 +63,8 @@ except AuthenticationError:
     # Invalid key, or account is no longer Premium
     ...
 except RateLimitError:
-    # Respect X-RateLimit-Reset and retry
+    # Too many requests (60 a minute per API key): wait for the Retry-After
+    # header (seconds) when present, then retry
     ...
 ```
 
