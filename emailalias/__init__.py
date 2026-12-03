@@ -1,5 +1,6 @@
 from .client import Client
 from .errors import EmailAliasError, AuthenticationError, RateLimitError, NotFoundError
+from .webhooks import verify_webhook_signature
 
 __all__ = [
     "Client",
@@ -7,5 +8,6 @@ __all__ = [
     "AuthenticationError",
     "RateLimitError",
     "NotFoundError",
+    "verify_webhook_signature",
 ]
-__version__ = "1.1.0"
+__version__ = "1.2.0"

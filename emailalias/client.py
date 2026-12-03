@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 
 import requests
 
@@ -132,7 +133,49 @@ class Client:
         )
 
     def delete_alias(self, alias_id: str) -> None:
+        """Delete an alias. It stays in Recently deleted for 30 days, where
+        :meth:`restore_alias` can bring it back with the same address."""
         self._request("DELETE", f"/api/aliases/{alias_id}")
+
+    def list_deleted_aliases(self) -> List[Dict[str, Any]]:
+        """Recently deleted aliases that can still be restored, with ``expires_at``."""
+        return self._request("GET", "/api/aliases/deleted")
+
+    def restore_alias(self, deleted_id: str) -> Dict[str, Any]:
+        """Restore a recently deleted alias with its original address and settings."""
+        return self._request("POST", f"/api/aliases/deleted/{deleted_id}/restore")
+
+    def delete_alias_forever(self, deleted_id: str) -> None:
+        """Delete a recently deleted alias for good, releasing the address now."""
+        self._request("DELETE", f"/api/aliases/deleted/{deleted_id}")
+
+    def import_aliases(
+        self,
+        content: str,
+        default_destination: Optional[str] = None,
+        dry_run: bool = True,
+    ) -> Dict[str, Any]:
+        """Import aliases on your own verified custom domains (Premium) from the
+        text of a CSV or JSON file, e.g. a SimpleLogin or addy.io export.
+
+        With ``dry_run=True`` (the default) nothing is created and each row comes
+        back as ``create`` or ``skip`` with a reason; call again with
+        ``dry_run=False`` to create them. Up to 500 rows per import, 5 a day.
+        """
+        payload: Dict[str, Any] = {"content": content, "dry_run": dry_run}
+        if default_destination is not None:
+            payload["default_destination"] = default_destination
+        return self._request("POST", "/api/aliases/import", json=payload)
+
+    def list_alias_contacts(
+        self, alias_id: str, q: Optional[str] = None, limit: int = 20
+    ) -> List[Dict[str, Any]]:
+        """Addresses this alias can send to: people whose mail to it was
+        forwarded, most recent first. ``limit`` is 1-50."""
+        params: Dict[str, Any] = {"limit": limit}
+        if q:
+            params["q"] = q
+        return self._request("GET", f"/api/aliases/{alias_id}/contacts?{urlencode(params)}")
 
     def list_available_domains(self) -> List[Dict[str, Any]]:
         return self._request("GET", "/api/aliases/domains")
@@ -159,6 +202,9 @@ class Client:
         body: str,
         html_body: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """Send from an alias on your own custom domain to someone who has
+        already emailed that alias (see :meth:`list_alias_contacts`). Needs
+        Premium paid for at least 3 days; new accounts start at 10 emails a day."""
         payload: Dict[str, Any] = {
             "alias_id": alias_id,
             "to_email": to_email,
@@ -213,6 +259,117 @@ class Client:
             "POST", f"/api/domains/{domain_id}/catch-all/disable-aliases"
         )
 
+    # ── Prefix rules (Premium, verified custom domains) ───────────────────
+    def list_domain_prefixes(self, domain_id: str) -> List[Dict[str, Any]]:
+        return self._request("GET", f"/api/domains/{domain_id}/prefixes")
+
+    def add_domain_prefix(
+        self,
+        domain_id: str,
+        prefix: str,
+        destination_email: Optional[str] = None,
+        extra_destinations: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Mail to ``prefix/anything@domain`` (or ``prefix+anything@``) creates
+        an alias on its first email, forwarding to ``destination_email``."""
+        payload: Dict[str, Any] = {"prefix": prefix}
+        if destination_email is not None:
+            payload["destination_email"] = destination_email
+        if extra_destinations is not None:
+            payload["extra_destinations"] = extra_destinations
+        return self._request("POST", f"/api/domains/{domain_id}/prefixes", json=payload)
+
+    def update_domain_prefix(
+        self,
+        domain_id: str,
+        prefix_id: str,
+        destination_email: Optional[str] = None,
+        extra_destinations: Optional[List[str]] = None,
+        active: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {}
+        if destination_email is not None:
+            payload["destination_email"] = destination_email
+        if extra_destinations is not None:
+            payload["extra_destinations"] = extra_destinations
+        if active is not None:
+            payload["active"] = active
+        return self._request(
+            "PATCH", f"/api/domains/{domain_id}/prefixes/{prefix_id}", json=payload
+        )
+
+    def delete_domain_prefix(self, domain_id: str, prefix_id: str) -> None:
+        self._request("DELETE", f"/api/domains/{domain_id}/prefixes/{prefix_id}")
+
+    # ── Sender filters (Premium) ──────────────────────────────────────────
+    def list_sender_filters(self) -> Dict[str, Any]:
+        """Returns ``{"allow": [...], "block": [...]}``."""
+        return self._request("GET", "/api/sender-filters")
+
+    def add_sender_filter(
+        self, pattern: str, list_type: str, alias_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Allow or block an email address or domain. ``list_type`` is
+        ``"allow"`` or ``"block"``; pass ``alias_id`` to block on one alias only."""
+        payload: Dict[str, Any] = {"pattern": pattern, "list_type": list_type}
+        if alias_id is not None:
+            payload["alias_id"] = alias_id
+        return self._request("POST", "/api/sender-filters", json=payload)
+
+    def delete_sender_filter(self, filter_id: str) -> None:
+        self._request("DELETE", f"/api/sender-filters/{filter_id}")
+
+    # ── Mail rules and webhooks (Premium) ─────────────────────────────────
+    def list_rules(self) -> List[Dict[str, Any]]:
+        return self._request("GET", "/api/rules")
+
+    def create_rule(
+        self,
+        name: str,
+        conditions: List[Dict[str, str]],
+        actions: List[Dict[str, str]],
+        match_mode: str = "all",
+        active: bool = True,
+    ) -> Dict[str, Any]:
+        """Create a rule. Conditions: ``{"field": "sender"|"subject"|"alias",
+        "op": "contains"|"equals"|"starts_with"|"ends_with", "value": ...}``.
+        Actions: ``{"type": "block"|"forward_to"|"subject_prefix"|"webhook",
+        "value": ...}``. Use :func:`emailalias.verify_webhook_signature` in your
+        webhook receiver."""
+        return self._request(
+            "POST",
+            "/api/rules",
+            json={
+                "name": name,
+                "active": active,
+                "match_mode": match_mode,
+                "conditions": conditions,
+                "actions": actions,
+            },
+        )
+
+    def update_rule(self, rule_id: str, **fields: Any) -> Dict[str, Any]:
+        """Change any of ``name``, ``active``, ``match_mode``, ``conditions``, ``actions``."""
+        allowed = {"name", "active", "match_mode", "conditions", "actions"}
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"Unknown rule field(s): {', '.join(sorted(unknown))}")
+        return self._request("PATCH", f"/api/rules/{rule_id}", json=fields)
+
+    def delete_rule(self, rule_id: str) -> None:
+        self._request("DELETE", f"/api/rules/{rule_id}")
+
+    def reorder_rules(self, rule_ids: List[str]) -> List[Dict[str, Any]]:
+        """Set the order rules run in; pass every rule id exactly once."""
+        return self._request("POST", "/api/rules/reorder", json={"ids": rule_ids})
+
+    def rotate_rule_secret(self, rule_id: str) -> Dict[str, Any]:
+        return self._request("POST", f"/api/rules/{rule_id}/rotate-secret")
+
+    def test_rule_webhook(self, rule_id: str) -> Dict[str, Any]:
+        """Send a test event to the rule's webhook URLs; returns each result."""
+        return self._request("POST", f"/api/rules/{rule_id}/test-webhook")
+
     # ── Analytics ─────────────────────────────────────────────────────────
     def get_dashboard_stats(self) -> Dict[str, Any]:
         return self._request("GET", "/api/analytics/dashboard")
@@ -228,3 +385,22 @@ class Client:
         return self._request(
             "GET", f"/api/analytics/exposure?page={page}&per_page={per_page}"
         )
+
+    def get_log(self, log_id: str) -> Dict[str, Any]:
+        """One log entry, with block or failure reason and removed trackers."""
+        return self._request("GET", f"/api/analytics/logs/{log_id}")
+
+    def release_held_email(self, log_id: str) -> Dict[str, Any]:
+        """Deliver an email that was blocked as spam and is still held (15 days)."""
+        return self._request("POST", f"/api/analytics/logs/{log_id}/release")
+
+    def resend_failed_email(self, log_id: str) -> Dict[str, Any]:
+        """Resend a failed forward from its kept copy (Keep a copy must be on)."""
+        return self._request("POST", f"/api/analytics/logs/{log_id}/resend")
+
+    def delete_log(self, log_id: str) -> None:
+        self._request("DELETE", f"/api/analytics/logs/{log_id}")
+
+    def delete_logs(self, log_ids: List[str]) -> Dict[str, Any]:
+        """Delete up to 500 log entries; returns ``{"deleted": n}``."""
+        return self._request("POST", "/api/analytics/logs/delete-bulk", json={"ids": log_ids})
